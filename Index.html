@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Jom Kira!</title>
+<style>
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+body { margin:0; font-family: -apple-system, Arial, sans-serif; background: linear-gradient(180deg,#FFF3B0,#FFD6E8); min-height:100vh; display:flex; align-items:center; justify-content:center; padding:16px; }
+.app { width:100%; max-width:420px; background:#ffffff; border-radius:24px; padding:20px; box-shadow:0 8px 24px rgba(0,0,0,0.15); text-align:center; position:relative; }
+h1 { color:#FF6B6B; font-size:28px; margin:0 0 8px; }
+.topbar { display:flex; justify-content:space-between; font-size:14px; color:#555; margin-bottom:6px; font-weight:bold; }
+.progress-wrap { background:#eee; border-radius:12px; height:14px; overflow:hidden; margin-bottom:14px; }
+.progress-bar { background:#4ECDC4; height:100%; width:0%; transition:width 0.3s; }
+.question { font-size:42px; font-weight:bold; color:#333; margin:24px 0; }
+.answers { display:flex; flex-direction:column; gap:12px; }
+.ansBtn { font-size:28px; padding:16px; border-radius:16px; border:none; background:#4ECDC4; color:white; font-weight:bold; cursor:pointer; }
+.ansBtn:active { transform:scale(0.96); }
+.feedback { font-size:22px; font-weight:bold; min-height:32px; margin:10px 0; }
+.ok { color:#2ECC71; }
+.bad { color:#FF6B6B; }
+.bigBtn { font-size:24px; padding:18px 24px; border-radius:20px; border:none; background:#FF6B6B; color:white; font-weight:bold; cursor:pointer; margin-top:10px; width:100%; }
+.coins { font-size:16px; color:#E67E22; font-weight:bold; }
+.muteBtn { position:absolute; top:14px; right:14px; background:#eee; border:none; border-radius:50%; width:40px; height:40px; font-size:18px; cursor:pointer; }
+.hidden { display:none; }
+.celebrate { font-size:26px; color:#FF6B6B; font-weight:bold; margin:20px 0; }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+<button class="muteBtn" id="muteBtn">🔊</button>
+<h1>Jom Kira!</h1>
+<div id="startScreen">
+<p style="font-size:18px; color:#555;">Permainan matematik seronok untuk kamu!</p>
+<button class="bigBtn" id="startBtn">Mula Main</button>
+</div>
+<div id="gameScreen" class="hidden">
+<div class="topbar"><span id="levelLabel"></span><span class="coins" id="coinsLabel"></span></div>
+<div class="topbar"><span id="qLabel"></span></div>
+<div class="progress-wrap"><div class="progress-bar" id="progressBar"></div></div>
+<div class="question" id="questionText"></div>
+<div class="feedback" id="feedback"></div>
+<div class="answers" id="answers"></div>
+</div>
+<div id="levelPass" class="hidden">
+<div class="celebrate">Tahniah! Level lulus!</div>
+<p style="font-size:18px;">+10 syiling bonus!</p>
+<button class="bigBtn" id="nextLevelBtn">Level Seterusnya</button>
+</div>
+<div id="allDone" class="hidden">
+<div class="celebrate">Hebat! Semua level siap!</div>
+<p style="font-size:18px;" id="finalCoins"></p>
+<button class="bigBtn" id="playAgainBtn">Main Lagi</button>
+</div>
+</div>
+<script>
+var audioCtx = null;
+var muted = false;
+var numWords = ["", "satu","dua","tiga","empat","lima","enam","tujuh","lapan","sembilan","sepuluh"];
+
+function unlockAudio() {
+  if (!audioCtx) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch(e) { audioCtx = null; }
+  }
+  if (audioCtx && audioCtx.state === "suspended") { audioCtx.resume(); }
+}
+
+function beep(freq, dur, type, startDelay, vol) {
+  if (muted || !audioCtx) return;
+  try {
+    var o = audioCtx.createOscillator();
+    var g = audioCtx.createGain();
+    o.type = type || "sine";
+    o.frequency.value = freq;
+    var t0 = audioCtx.currentTime + (startDelay || 0);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(vol || 0.2, t0 + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(t0); o.stop(t0 + dur + 0.02);
+  } catch(e) {}
+}
+
+function playCorrectSound() { beep(880, 0.15, "sine", 0, 0.2); beep(1320, 0.18, "sine", 0.12, 0.2); }
+function playWrongSound() { beep(140, 0.35, "sawtooth", 0, 0.15); }
+function playFanfare() {
+  beep(523, 0.15, "square", 0, 0.15);
+  beep(659, 0.15, "square", 0.15, 0.15);
+  beep(784, 0.15, "square", 0.3, 0.15);
+  beep(1046, 0.3, "square", 0.45, 0.18);
+}
+
+function speak(text) {
+  if (muted) return;
+  try {
+    if (!("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    var u = new SpeechSynthesisUtterance(text);
+    u.lang = "ms-MY";
+    u.rate = 0.95;
+    window.speechSynthesis.speak(u);
+  } catch(e) {}
+}
+
+var state = {
+  level: 1,
+  coins: 0,
+  questionIndex: 0,
+  correctStreak: 0,
+  currentAnswer: null,
+  questions: []
+};
+
+function loadState() {
+  var savedLevel = localStorage.getItem("jomkira_level");
+  var savedCoins = localStorage.getItem("jomkira_coins");
+  if (savedLevel) state.level = parseInt(savedLevel, 10) || 1;
+  if (savedCoins) state.coins = parseInt(savedCoins, 10) || 0;
+  if (state.level < 1) state.level = 1;
+  if (state.level > 10) state.level = 10;
+}
+
+function saveState() {
+  localStorage.setItem("jomkira_level", String(state.level));
+  localStorage.setItem("jomkira_coins", String(state.coins));
+}
+
+function randInt(min, max) {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+function shuffle(arr) {
+  for (var i = arr.length - 1; i > 0; i--) {
+    var j = Math.floor(Math.random() * (i + 1));
+    var tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+  }
+  return arr;
+}
+
+function genQuestion(level) {
+  var a, b, op, text, answer;
+  if (level <= 2) {
+    a = randInt(0, 10); b = randInt(0, 10);
+    if (Math.random() < 0.5) { op = "+"; answer = a + b; }
+    else { if (a < b) { var t = a; a = b; b = t; } op = "-"; answer = a - b; }
+    text = a + " " + op + " " + b;
+  } else if (level <= 4) {
+    a = randInt(0, 20); b = randInt(0, 20);
+    if (Math.random() < 0.5) { op = "+"; answer = a + b; if (answer > 20) { a = randInt(0,10); b = randInt(0,10); answer = a+b; } }
+    else { if (a < b) { var t2 = a; a = b; b = t2; } op = "-"; answer = a - b; }
+    text = a + " " + op + " " + b;
+  } else if (level <= 6) {
+    a = randInt(0, 50); b = randInt(0, 50);
+    if (Math.random() < 0.5) { op = "+"; answer = a + b; if (answer > 50) { a = randInt(0,25); b = randInt(0,25); answer = a+b; } }
+    else { if (a < b) { var t3 = a; a = b; b = t3; } op = "-"; answer = a - b; }
+    text = a + " " + op + " " + b;
+  } else if (level <= 8) {
+    var choice = Math.random();
+    if (choice < 0.6) {
+      a = randInt(0, 100); b = randInt(0, 100);
+      if (Math.random() < 0.5) { op = "+"; answer = a + b; if (answer > 100) { a = randInt(0,50); b = randInt(0,50); answer = a+b; } }
+      else { if (a < b) { var t4 = a; a = b; b = t4; } op = "-"; answer = a - b; }
+      text = a + " " + op + " " + b;
+    } else {
+      var tables = [2, 5, 10];
+      a = tables[randInt(0, 2)]; b = randInt(1, 10);
+      op = "kali"; answer = a * b;
+      text = a + " kali " + b;
+    }
+  } else {
+    a = randInt(1, 10); b = randInt(1, 10);
+    op = "kali"; answer = a * b;
+    text = a + " kali " + b;
+  }
+  return { text: text, answer: answer };
+}
+
+function genChoices(answer) {
+  var choices = [answer];
+  while (choices.length < 3) {
+    var delta = randInt(-5, 5);
+    if (delta === 0) delta = randInt(1, 5);
+    var candidate = answer + delta;
+    if (candidate < 0) candidate = answer + Math.abs(delta);
+    if (choices.indexOf(candidate) === -1) choices.push(candidate);
+  }
+  return shuffle(choices);
+}
+
+var el = {};
+function cacheEls() {
+  el.startScreen = document.getElementById("startScreen");
+  el.gameScreen = document.getElementById("gameScreen");
+  el.levelPass = document.getElementById("levelPass");
+  el.allDone = document.getElementById("allDone");
+  el.levelLabel = document.getElementById("levelLabel");
+  el.coinsLabel = document.getElementById("coinsLabel");
+  el.qLabel = document.getElementById("qLabel");
+  el.progressBar = document.getElementById("progressBar");
+  el.questionText = document.getElementById("questionText");
+  el.feedback = document.getElementById("feedback");
+  el.answers = document.getElementById("answers");
+  el.finalCoins = document.getElementById("finalCoins");
+  el.muteBtn = document.getElementById("muteBtn");
+}
+
+function showScreen(name) {
+  el.startScreen.classList.add("hidden");
+  el.gameScreen.classList.add("hidden");
+  el.levelPass.classList.add("hidden");
+  el.allDone.classList.add("hidden");
+  if (name === "start") el.startScreen.classList.remove("hidden");
+  if (name === "game") el.gameScreen.classList.remove("hidden");
+  if (name === "pass") el.levelPass.classList.remove("hidden");
+  if (name === "done") el.allDone.classList.remove("hidden");
+}
+
+function updateTopbar() {
+  el.levelLabel.textContent = "Level " + state.level + " dari 10";
+  el.coinsLabel.textContent = "Syiling: " + state.coins;
+  el.qLabel.textContent = "Soalan " + (state.questionIndex + 1) + " dari 5";
+  var pct = (state.questionIndex / 5) * 100;
+  el.progressBar.style.width = pct + "%";
+}
+
+function nextQuestion() {
+  el.feedback.textContent = "";
+  el.feedback.className = "feedback";
+  var q = genQuestion(state.level);
+  state.currentAnswer = q.answer;
+  el.questionText.textContent = q.text + " = ?";
+  var choices = genChoices(q.answer);
+  el.answers.innerHTML = "";
+  for (var i = 0; i < choices.length; i++) {
+    var btn = document.createElement("button");
+    btn.className = "ansBtn";
+    btn.textContent = String(choices[i]);
+    var val = choices[i];
+    btn.addEventListener("click", function(v) {
+      return function() { handleAnswer(v); };
+    }(val));
+    el.answers.appendChild(btn);
+  }
+  updateTopbar();
+}
+
+function handleAnswer(val) {
+  if (val === state.currentAnswer) {
+    el.feedback.textContent = "Betul! Pandai!";
+    el.feedback.className = "feedback ok";
+    state.coins += 1;
+    state.correctStreak += 1;
+    saveState();
+    playCorrectSound();
+    speak("Betul!");
+    updateTopbar();
+    setTimeout(function() {
+      if (state.correctStreak >= 5) {
+        onLevelPassed();
+      } else {
+        state.questionIndex += 1;
+        nextQuestion();
+      }
+    }, 1000);
+  } else {
+    el.feedback.textContent = "Cuba lagi ya!";
+    el.feedback.className = "feedback bad";
+    playWrongSound();
+    speak("Cuba lagi");
+    state.correctStreak = 0;
+    state.questionIndex = 0;
+    setTimeout(function() {
+      nextQuestion();
+    }, 1000);
+  }
+}
+
+function onLevelPassed() {
+  state.coins += 10;
+  saveState();
+  playFanfare();
+  var word = numWords[state.level] || String(state.level);
+  speak("Tahniah! Awak lulus level " + word);
+  showScreen("pass");
+}
+
+function goToNextLevel() {
+  if (state.level >= 10) {
+    state.level = 10;
+    saveState();
+    el.finalCoins.textContent = "Jumlah syiling: " + state.coins;
+    speak("Hebat! Awak dah siap semua level");
+    showScreen("done");
+  } else {
+    state.level += 1;
+    state.questionIndex = 0;
+    state.correctStreak = 0;
+    saveState();
+    showScreen("game");
+    nextQuestion();
+  }
+}
+
+function startGame() {
+  unlockAudio();
+  loadState();
+  state.questionIndex = 0;
+  state.correctStreak = 0;
+  showScreen("game");
+  nextQuestion();
+}
+
+function playAgain() {
+  state.level = 1;
+  state.questionIndex = 0;
+  state.correctStreak = 0;
+  saveState();
+  showScreen("game");
+  nextQuestion();
+}
+
+function toggleMute() {
+  muted = !muted;
+  el.muteBtn.textContent = muted ? "🔇" : "🔊";
+  if (muted && "speechSynthesis" in window) window.speechSynthesis.cancel();
+}
+
+function init() {
+  cacheEls();
+  loadState();
+  document.getElementById("startBtn").addEventListener("click", startGame);
+  document.getElementById("nextLevelBtn").addEventListener("click", function() {
+    state.correctStreak = 0;
+    goToNextLevel();
+  });
+  document.getElementById("playAgainBtn").addEventListener("click", playAgain);
+  el.muteBtn.addEventListener("click", toggleMute);
+  showScreen("start");
+}
+
+document.addEventListener("DOMContentLoaded", init);
+</script>
+</body>
+</html>
